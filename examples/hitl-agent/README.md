@@ -80,7 +80,7 @@ What should the agent do? rename old_name to new_name across the src folder
 
 I'll search for occurrences first, then edit each file.
 
-⏸  Agent wants to use: Edit
+>> Agent wants to use: Edit
 │ edit src/app.ts
 │     - old_name
 │     + new_name

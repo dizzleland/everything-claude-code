@@ -71,7 +71,7 @@ async function canUseTool(
   | { behavior: "deny"; message: string }
 > {
   console.log();
-  console.log(c.yellow(c.bold(`⏸  Agent wants to use: ${toolName}`)));
+  console.log(c.yellow(c.bold(`>> Agent wants to use: ${toolName}`)));
   console.log(c.yellow("│ ") + describeToolCall(toolName, toolInput).split("\n").join("\n" + c.yellow("│ ")));
 
   // Loop until we get a valid decision.
