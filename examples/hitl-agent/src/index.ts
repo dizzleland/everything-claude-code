@@ -5,12 +5,15 @@
  * consequential — write a file, edit a file, run a shell command — it pauses
  * and asks YOU. You can:
  *
- *   [a] allow   run the tool call exactly as proposed
- *   [e] edit    change the tool's input before it runs
- *   [d] deny    refuse, and tell the agent why (it adapts and tries again)
+ *   [a]   allow      run the tool call exactly as proposed
+ *   [e]   edit       change the tool's input before it runs
+ *   [d]   deny       refuse, and tell the agent why (it adapts and tries again)
+ *   [all] allow all  stop prompting for the rest of the session
  *
  * Read-only tools (Read / Glob / Grep) run automatically without prompting, so
  * the agent can explore freely; only side-effecting actions are gated.
+ * Destructive shell commands (rm -rf, mkfs, dd of=..., ...) are hard-blocked
+ * and never offered for approval, even in "allow all" mode.
  *
  * Usage:
  *   npm run dev -- "your task here"
@@ -29,6 +32,10 @@ const AUTO_ALLOWED_TOOLS = ["Read", "Glob", "Grep"];
 // One shared readline interface for the whole session. canUseTool awaits the
 // user here while the agent loop is paused, so there's no contention on stdin.
 const rl = readline.createInterface({ input, output });
+
+// Once the user picks "allow all", non-destructive tools stop prompting for the
+// rest of the session. Destructive commands are still hard-blocked regardless.
+let allowAll = false;
 
 // ANSI colors — small helpers, no dependency.
 const c = {
@@ -57,6 +64,27 @@ function describeToolCall(toolName: string, toolInput: Record<string, unknown>):
   }
 }
 
+// Shell commands that are refused outright — never even offered for approval.
+// Keep this conservative: each entry is [pattern, human-readable reason].
+const DESTRUCTIVE_PATTERNS: Array<[RegExp, string]> = [
+  [/\brm\b[^\n]*\s-{1,2}[a-z]*[rf]/i, "recursive/forced file deletion (rm -rf)"],
+  [/\bmkfs\b/i, "filesystem format (mkfs)"],
+  [/\bdd\b[^\n]*\bof=/i, "raw disk write (dd of=...)"],
+  [/>\s*\/dev\/(sd|nvme|disk|hd)/i, "write to a raw block device"],
+  [/:\s*\(\s*\)\s*\{[^}]*\|[^}]*&\s*\}/, "fork bomb"],
+  [/\bchmod\s+-R\s+0*777\s+\//, "world-writable recursive chmod on /"],
+];
+
+/** Returns a reason string if the tool call is hard-blocked by policy, else null. */
+function destructiveReason(toolName: string, toolInput: Record<string, unknown>): string | null {
+  if (toolName !== "Bash") return null;
+  const command = String(toolInput.command ?? "");
+  for (const [pattern, reason] of DESTRUCTIVE_PATTERNS) {
+    if (pattern.test(command)) return reason;
+  }
+  return null;
+}
+
 /**
  * The approval gate. The SDK calls this for any tool NOT in `allowedTools`.
  * Returning { behavior: "allow", updatedInput } runs the tool (optionally with
@@ -74,9 +102,32 @@ async function canUseTool(
   console.log(c.yellow(c.bold(`>> Agent wants to use: ${toolName}`)));
   console.log(c.yellow("│ ") + describeToolCall(toolName, toolInput).split("\n").join("\n" + c.yellow("│ ")));
 
+  // Hard safety policy: destructive shell commands are refused outright, even
+  // in "allow all" mode. The reason is fed back so the agent can adjust.
+  const blocked = destructiveReason(toolName, toolInput);
+  if (blocked) {
+    console.log(c.red(`   ✗ auto-denied by safety policy: ${blocked}`));
+    return {
+      behavior: "deny",
+      message: `Blocked by safety policy: ${blocked}. Take a safer, more targeted approach (avoid this command).`,
+    };
+  }
+
+  // "Allow all" mode: skip the prompt for everything that isn't hard-blocked.
+  if (allowAll) {
+    console.log(c.green("   ✓ allowed (allow-all mode)"));
+    return { behavior: "allow", updatedInput: toolInput };
+  }
+
   // Loop until we get a valid decision.
   for (;;) {
-    const answer = (await rl.question(c.bold("   [a]llow / [e]dit / [d]eny ? "))).trim().toLowerCase();
+    const answer = (await rl.question(c.bold("   [a]llow / [e]dit / [d]eny / [all] allow-all ? "))).trim().toLowerCase();
+
+    if (answer === "all") {
+      allowAll = true;
+      console.log(c.green("   ✓ allowed — auto-allowing the rest of this session (destructive commands still blocked)"));
+      return { behavior: "allow", updatedInput: toolInput };
+    }
 
     if (answer === "a" || answer === "allow" || answer === "") {
       console.log(c.green("   ✓ allowed"));
@@ -108,7 +159,7 @@ async function canUseTool(
       }
     }
 
-    console.log(c.dim("   Please answer a, e, or d."));
+    console.log(c.dim("   Please answer a, e, d, or all."));
   }
 }
 
